@@ -1,0 +1,306 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local Environment = (type(getgenv) == "function" and getgenv()) or _G
+
+if type(Environment.AxonicReelGuiCleanup) == "function" then
+    pcall(Environment.AxonicReelGuiCleanup)
+end
+
+local ThisRun = {}
+Environment.AxonicReelGuiRun = ThisRun
+
+local function IsCurrentRun()
+    return Environment.AxonicReelGuiRun == ThisRun
+end
+
+local ReelController = require(
+    ReplicatedStorage:WaitForChild("client")
+        :WaitForChild("legacyControllers")
+        :WaitForChild("ReelController")
+)
+
+local ReelMethods = {
+    "Normal",
+    "Instant",
+}
+
+local State = {
+    AutoReelFish = false,
+    ReelMethod = "Normal",
+    CatchSpeed = "Adaptive",
+}
+
+local Runtime = {
+    LastInstantFinish = nil,
+    InstantFinishBusy = false,
+}
+
+local OriginalMinigameSpeedMulti = LocalPlayer:GetAttribute("MinigameSpeedMulti")
+local function RestoreMinigameSpeed()
+    pcall(function()
+        LocalPlayer:SetAttribute("MinigameSpeedMulti", OriginalMinigameSpeedMulti)
+    end)
+end
+
+local ReelBindName = "AxonicAutoReelOnly_" .. tostring(math.random(100000, 999999))
+
+local function GetNextReelMethod(current)
+    for i, method in ipairs(ReelMethods) do
+        if method == current then
+            return ReelMethods[(i % #ReelMethods) + 1]
+        end
+    end
+    return ReelMethods[1] or "Normal"
+end
+
+local function HandleReelAssist()
+    if not IsCurrentRun() or not State.AutoReelFish then
+        return
+    end
+
+    local Reel = ReelController.ActiveReel
+    if not Reel or Reel.active == false then
+        Runtime.LastInstantFinish = nil
+        return
+    end
+
+    if type(Reel.fishPosition) == "number" then
+        Reel.barPosition = math.clamp(Reel.fishPosition, 0, 1)
+    end
+
+    if Reel.core and Reel.core.rod then
+        Reel.core.rod.CurrentVelocity = 0
+        Reel.core.rod.CurrentAcceleration = 0
+    end
+
+    Reel.perfect = true
+
+    if State.ReelMethod == "Instant" and Reel.ready and type(Reel.EndMinigame) == "function" then
+        local marker = tostring(Reel.base_seed or Reel.start or Reel)
+        if Runtime.LastInstantFinish ~= marker and not Runtime.InstantFinishBusy then
+            Runtime.LastInstantFinish = marker
+            Runtime.InstantFinishBusy = true
+            task.delay(0.15, function()
+                Runtime.InstantFinishBusy = false
+                if IsCurrentRun()
+                    and State.AutoReelFish
+                    and State.ReelMethod == "Instant"
+                    and ReelController.ActiveReel == Reel
+                    and Reel.active ~= false
+                then
+                    pcall(Reel.EndMinigame, Reel, true)
+                end
+            end)
+        end
+    end
+end
+
+pcall(function()
+    RunService:BindToRenderStep(ReelBindName, Enum.RenderPriority.Last.Value, HandleReelAssist)
+end)
+
+local function createAutoReelUI()
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+    local old = playerGui:FindFirstChild("AxonicAutoReelUI")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AxonicAutoReelUI"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 120
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = playerGui
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.Size = UDim2.fromOffset(204, 106)
+    panel.Position = UDim2.new(0, 20, 0.5, -53)
+    panel.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
+    panel.BorderSizePixel = 0
+    panel.Parent = gui
+
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
+    local stroke = Instance.new("UIStroke", panel)
+    stroke.Color = Color3.fromRGB(58, 61, 72)
+    stroke.Thickness = 1
+    stroke.Transparency = 0.25
+
+    local header = Instance.new("TextButton")
+    header.Size = UDim2.new(1, -34, 0, 26)
+    header.Position = UDim2.fromOffset(10, 2)
+    header.BackgroundTransparency = 1
+    header.Text = "Auto Reel"
+    header.Font = Enum.Font.GothamBold
+    header.TextSize = 12
+    header.TextColor3 = Color3.fromRGB(235, 237, 242)
+    header.TextXAlignment = Enum.TextXAlignment.Left
+    header.AutoButtonColor = false
+    header.Active = true
+    header.Parent = panel
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.fromOffset(20, 20)
+    closeBtn.Position = UDim2.new(1, -26, 0, 5)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
+    closeBtn.BorderSizePixel = 0
+    closeBtn.Text = "×"
+    closeBtn.Font = Enum.Font.GothamMedium
+    closeBtn.TextSize = 13
+    closeBtn.TextColor3 = Color3.fromRGB(165, 169, 180)
+    closeBtn.AutoButtonColor = false
+    closeBtn.Parent = panel
+    Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Size = UDim2.new(1, -20, 0, 30)
+    toggleBtn.Position = UDim2.fromOffset(10, 32)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.Text = "Auto Reel Fish: OFF"
+    toggleBtn.Font = Enum.Font.GothamMedium
+    toggleBtn.TextSize = 11.5
+    toggleBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Parent = panel
+    Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 5)
+
+    local btnStroke = Instance.new("UIStroke", toggleBtn)
+    btnStroke.Color = Color3.fromRGB(52, 55, 66)
+    btnStroke.Thickness = 1
+    btnStroke.Transparency = 0.25
+
+    local methodBtn = Instance.new("TextButton")
+    methodBtn.Size = UDim2.new(1, -20, 0, 28)
+    methodBtn.Position = UDim2.fromOffset(10, 68)
+    methodBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+    methodBtn.BorderSizePixel = 0
+    methodBtn.Text = "Method: Normal"
+    methodBtn.Font = Enum.Font.GothamMedium
+    methodBtn.TextSize = 11
+    methodBtn.TextColor3 = Color3.fromRGB(195, 200, 212)
+    methodBtn.AutoButtonColor = false
+    methodBtn.Parent = panel
+    Instance.new("UICorner", methodBtn).CornerRadius = UDim.new(0, 5)
+
+    local methodStroke = Instance.new("UIStroke", methodBtn)
+    methodStroke.Color = Color3.fromRGB(52, 55, 66)
+    methodStroke.Thickness = 1
+    methodStroke.Transparency = 0.25
+
+    local function refreshUI()
+        if State.AutoReelFish then
+            toggleBtn.Text = "Auto Reel Fish: ON"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 94, 72)
+            toggleBtn.TextColor3 = Color3.fromRGB(242, 250, 245)
+            btnStroke.Color = Color3.fromRGB(86, 156, 122)
+        else
+            toggleBtn.Text = "Auto Reel Fish: OFF"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+            toggleBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+            btnStroke.Color = Color3.fromRGB(52, 55, 66)
+        end
+
+        methodBtn.Text = "Method: " .. tostring(State.ReelMethod)
+        if State.ReelMethod == "Instant" then
+            methodBtn.BackgroundColor3 = Color3.fromRGB(58, 48, 86)
+            methodBtn.TextColor3 = Color3.fromRGB(240, 236, 255)
+            methodStroke.Color = Color3.fromRGB(122, 104, 178)
+        else
+            methodBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+            methodBtn.TextColor3 = Color3.fromRGB(195, 200, 212)
+            methodStroke.Color = Color3.fromRGB(52, 55, 66)
+        end
+    end
+
+    toggleBtn.Activated:Connect(function()
+        State.CatchSpeed = "Adaptive"
+        State.AutoReelFish = not State.AutoReelFish
+        Runtime.LastInstantFinish = nil
+        if not State.AutoReelFish then
+            RestoreMinigameSpeed()
+        end
+        refreshUI()
+    end)
+
+    methodBtn.Activated:Connect(function()
+        State.ReelMethod = GetNextReelMethod(State.ReelMethod)
+        Runtime.LastInstantFinish = nil
+        refreshUI()
+    end)
+
+    local dragging = false
+    local dragStart, startPos, touchInput
+
+    header.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = panel.Position
+            touchInput = (t == Enum.UserInputType.Touch) and input or nil
+        end
+    end)
+
+    local connections = {}
+    local function connect(sig, fn)
+        local c = sig:Connect(fn)
+        table.insert(connections, c)
+        return c
+    end
+
+    connect(UserInputService.InputChanged, function(input)
+        if not dragging or not panel.Parent then return end
+        local isMove = input.UserInputType == Enum.UserInputType.MouseMovement or input == touchInput
+        if not isMove then return end
+
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize
+        if not vp then return end
+
+        local delta = input.Position - dragStart
+        local size = panel.AbsoluteSize
+        local x = math.clamp(startPos.X.Offset + delta.X, 6, math.max(6, vp.X - size.X - 6))
+        local y = math.clamp(startPos.Y.Offset + delta.Y, 6, math.max(6, vp.Y - size.Y - 6))
+        panel.Position = UDim2.fromOffset(x, y)
+    end)
+
+    connect(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input == touchInput then
+            dragging = false
+            touchInput = nil
+        end
+    end)
+
+    connect(UserInputService.InputBegan, function(input, processed)
+        if not processed and input.KeyCode == Enum.KeyCode.RightShift then
+            gui.Enabled = not gui.Enabled
+        end
+    end)
+
+    closeBtn.Activated:Connect(function()
+        gui.Enabled = false
+    end)
+
+    refreshUI()
+
+    Environment.AxonicReelGuiCleanup = function()
+        State.AutoReelFish = false
+        Runtime.LastInstantFinish = nil
+        Runtime.InstantFinishBusy = false
+        RestoreMinigameSpeed()
+        pcall(function() RunService:UnbindFromRenderStep(ReelBindName) end)
+        for _, c in ipairs(connections) do c:Disconnect() end
+        table.clear(connections)
+        if gui.Parent then gui:Destroy() end
+        if Environment.AxonicReelGuiRun == ThisRun then
+            Environment.AxonicReelGuiRun = nil
+            Environment.AxonicReelGuiCleanup = nil
+        end
+    end
+end
+
+createAutoReelUI()
