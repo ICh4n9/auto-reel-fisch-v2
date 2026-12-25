@@ -272,9 +272,13 @@ local function TriggerMobileTouchReset()
         local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
         local x = math.clamp(vp.X * 0.88, 20, vp.X - 20)
         local y = math.clamp(vp.Y * 0.82, 20, vp.Y - 20)
-        VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Begin, x, y)
-        task.wait(0.05)
-        VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.End, x, y)
+
+        for i = 1, 6 do
+            VirtualInputManager:SendTouchEvent(i, Enum.UserInputState.Begin, x, y)
+            task.wait(0.03)
+            VirtualInputManager:SendTouchEvent(i, Enum.UserInputState.End, x, y)
+            task.wait(0.05)
+        end
     end)
 end
 
@@ -671,7 +675,10 @@ local function createAutoReelUI()
                 child:Destroy()
             end
         end
-        resetLayout()
+        gui.Enabled = true
+        gui.DisplayOrder = 120
+        iconBtn.Visible = true
+        panel.Visible = true
         TriggerMobileTouchReset()
         refreshUI()
     end)
