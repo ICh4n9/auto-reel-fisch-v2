@@ -2,7 +2,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
+local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
 local Environment = (type(getgenv) == "function" and getgenv()) or _G
@@ -29,17 +29,13 @@ local ReelMethods = {
     "Instant",
 }
 
-local CastModes = {
-    "Instant",
-    "Charge",
-    "Safe",
-}
-
 local State = {
     AutoReelFish = false,
     ReelMethod = "Normal",
     AutoCast = false,
-    CastMode = "Instant",
+    CastMode = "Safe",
+    AntiLag = false,
+    AutoCleanRam = true,
     CatchSpeed = "Adaptive",
 }
 
@@ -47,6 +43,15 @@ local Runtime = {
     LastInstantFinish = nil,
     InstantFinishBusy = false,
     CastBusy = false,
+    AntiLagApplied = false,
+    SavedLighting = nil,
+    SavedTerrain = nil,
+    SavedParts = {},
+    SavedEffects = {},
+    SavedEmitters = {},
+    LastRamClean = 0,
+    RefreshUI = nil,
+    ResetLayout = nil,
 }
 
 local OriginalMinigameSpeedMulti = LocalPlayer:GetAttribute("MinigameSpeedMulti")
@@ -57,6 +62,155 @@ local function RestoreMinigameSpeed()
 end
 
 local ReelBindName = "AxonicAutoReelOnly_" .. tostring(math.random(100000, 999999))
+
+local function PruneDeadRefs(tbl)
+    for obj in pairs(tbl) do
+        if not obj or not obj.Parent then
+            tbl[obj] = nil
+        end
+    end
+end
+
+local function PerformRamClean()
+    PruneDeadRefs(Runtime.SavedParts)
+    PruneDeadRefs(Runtime.SavedEffects)
+    PruneDeadRefs(Runtime.SavedEmitters)
+
+    if State.AntiLag then
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+                if d.Enabled then
+                    pcall(function() d.Enabled = false end)
+                end
+            elseif d:IsA("PostEffect") or d:IsA("Atmosphere") or d:IsA("Clouds") then
+                if d.Enabled then
+                    pcall(function() d.Enabled = false end)
+                end
+            end
+        end
+    end
+
+    pcall(function()
+        collectgarbage("collect")
+    end)
+    Runtime.LastRamClean = os.clock()
+end
+
+task.spawn(function()
+    Runtime.LastRamClean = os.clock()
+    while IsCurrentRun() do
+        task.wait(15)
+        if State.AutoCleanRam and (os.clock() - Runtime.LastRamClean >= 300) then
+            PerformRamClean()
+        end
+    end
+end)
+
+local function ApplyAntiLag()
+    if Runtime.AntiLagApplied then return end
+    Runtime.AntiLagApplied = true
+    Runtime.SavedParts = {}
+    Runtime.SavedEffects = {}
+    Runtime.SavedEmitters = {}
+
+    Runtime.SavedLighting = {
+        GlobalShadows = Lighting.GlobalShadows,
+        Brightness = Lighting.Brightness,
+        EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+        EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+    }
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.EnvironmentSpecularScale = 0
+        Lighting.EnvironmentDiffuseScale = 0
+    end)
+
+    local terrain = workspace:FindFirstChildOfClass("Terrain")
+    if terrain then
+        Runtime.SavedTerrain = {
+            WaterWaveSize = terrain.WaterWaveSize,
+            WaterWaveSpeed = terrain.WaterWaveSpeed,
+            WaterReflectance = terrain.WaterReflectance,
+            WaterTransparency = terrain.WaterTransparency,
+            Decoration = terrain.Decoration,
+        }
+        pcall(function()
+            terrain.WaterWaveSize = 0
+            terrain.WaterWaveSpeed = 0
+            terrain.WaterReflectance = 0
+            terrain.WaterTransparency = 1
+            terrain.Decoration = false
+        end)
+    end
+
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") then
+            Runtime.SavedParts[d] = d.Material
+            pcall(function()
+                d.Material = Enum.Material.SmoothPlastic
+                d.CastShadow = false
+            end)
+        elseif d:IsA("PostEffect") or d:IsA("Atmosphere") or d:IsA("Clouds") then
+            Runtime.SavedEffects[d] = d.Enabled
+            pcall(function() d.Enabled = false end)
+        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+            Runtime.SavedEmitters[d] = d.Enabled
+            pcall(function() d.Enabled = false end)
+        end
+    end
+
+    pcall(function()
+        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    end)
+end
+
+local function RestoreAntiLag()
+    if not Runtime.AntiLagApplied then return end
+    Runtime.AntiLagApplied = false
+
+    if Runtime.SavedLighting then
+        pcall(function()
+            Lighting.GlobalShadows = Runtime.SavedLighting.GlobalShadows
+            Lighting.Brightness = Runtime.SavedLighting.Brightness
+            Lighting.EnvironmentSpecularScale = Runtime.SavedLighting.EnvironmentSpecularScale
+            Lighting.EnvironmentDiffuseScale = Runtime.SavedLighting.EnvironmentDiffuseScale
+        end)
+        Runtime.SavedLighting = nil
+    end
+
+    local terrain = workspace:FindFirstChildOfClass("Terrain")
+    if terrain and Runtime.SavedTerrain then
+        pcall(function()
+            terrain.WaterWaveSize = Runtime.SavedTerrain.WaterWaveSize
+            terrain.WaterWaveSpeed = Runtime.SavedTerrain.WaterWaveSpeed
+            terrain.WaterReflectance = Runtime.SavedTerrain.WaterReflectance
+            terrain.WaterTransparency = Runtime.SavedTerrain.WaterTransparency
+            terrain.Decoration = Runtime.SavedTerrain.Decoration
+        end)
+        Runtime.SavedTerrain = nil
+    end
+
+    for obj, mat in pairs(Runtime.SavedParts) do
+        if obj and obj.Parent then
+            pcall(function() obj.Material = mat end)
+        end
+    end
+    table.clear(Runtime.SavedParts)
+
+    for obj, enabled in pairs(Runtime.SavedEffects) do
+        if obj and obj.Parent then
+            pcall(function() obj.Enabled = enabled end)
+        end
+    end
+    table.clear(Runtime.SavedEffects)
+
+    for obj, enabled in pairs(Runtime.SavedEmitters) do
+        if obj and obj.Parent then
+            pcall(function() obj.Enabled = enabled end)
+        end
+    end
+    table.clear(Runtime.SavedEmitters)
+end
 
 local function GetNextItem(list, current, fallback)
     for i, v in ipairs(list) do
@@ -81,61 +235,14 @@ local function GetEquippedRod()
     return nil
 end
 
-local function FindCastRemote(rod)
-    if rod then
-        local events = rod:FindFirstChild("events")
-        if events then
-            local cast = events:FindFirstChild("cast") or events:FindFirstChild("Cast")
-            if cast and (cast:IsA("RemoteEvent") or cast:IsA("RemoteFunction")) then
-                return cast
-            end
-        end
-        for _, d in ipairs(rod:GetDescendants()) do
-            if (d:IsA("RemoteEvent") or d:IsA("RemoteFunction")) and string.find(string.lower(d.Name), "cast", 1, true) then
-                return d
-            end
-        end
-    end
-    for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
-        if d:IsA("RemoteEvent") and string.find(string.lower(d.Name), "cast", 1, true) then
-            return d
-        end
-    end
-    return nil
-end
-
-local function TriggerCastAction(mode)
+local function TriggerSafeCast()
     local rod = GetEquippedRod()
     if not rod then return end
-
-    local remote = FindCastRemote(rod)
-    if mode == "Instant" then
-        if remote and remote:IsA("RemoteEvent") then
-            pcall(function()
-                remote:FireServer(100, 1)
-            end)
-            return
-        end
-        pcall(function() rod:Activate() end)
-    elseif mode == "Charge" then
-        pcall(function() rod:Activate() end)
-        task.wait(0.35)
-        if remote and remote:IsA("RemoteEvent") then
-            pcall(function()
-                remote:FireServer(85, 1)
-            end)
-        end
-        pcall(function() rod:Deactivate() end)
-    else
-        pcall(function()
-            local cam = workspace.CurrentCamera
-            local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
-            local x, y = vp.X * 0.5, vp.Y * 0.5
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-            task.wait(0.25)
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
-        end)
-    end
+    pcall(function()
+        rod:Activate()
+        task.wait(0.25)
+        rod:Deactivate()
+    end)
 end
 
 local function IsReelingActive()
@@ -149,12 +256,8 @@ task.spawn(function()
             local rod = GetEquippedRod()
             if rod then
                 Runtime.CastBusy = true
-                local mode = State.CastMode
-                pcall(function()
-                    TriggerCastAction(mode)
-                end)
-                local waitTime = (mode == "Safe") and 1.35 or (mode == "Charge" and 1.0 or 0.85)
-                task.wait(waitTime)
+                pcall(TriggerSafeCast)
+                task.wait(1.35)
                 Runtime.CastBusy = false
             else
                 task.wait(0.6)
@@ -213,8 +316,11 @@ end)
 
 local function createAutoReelUI()
     local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-    local old = playerGui:FindFirstChild("AxonicAutoReelUI")
-    if old then old:Destroy() end
+    for _, child in ipairs(playerGui:GetChildren()) do
+        if child.Name == "AxonicAutoReelUI" then
+            child:Destroy()
+        end
+    end
 
     local gui = Instance.new("ScreenGui")
     gui.Name = "AxonicAutoReelUI"
@@ -226,7 +332,7 @@ local function createAutoReelUI()
     local iconBtn = Instance.new("ImageButton")
     iconBtn.Name = "ToggleIcon"
     iconBtn.Size = UDim2.fromOffset(42, 42)
-    iconBtn.Position = UDim2.new(0, 20, 0.5, -138)
+    iconBtn.Position = UDim2.new(0, 20, 0.5, -192)
     iconBtn.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
     iconBtn.BorderSizePixel = 0
     iconBtn.Image = "rbxassetid://104348302079738"
@@ -242,8 +348,8 @@ local function createAutoReelUI()
 
     local panel = Instance.new("Frame")
     panel.Name = "Panel"
-    panel.Size = UDim2.fromOffset(208, 178)
-    panel.Position = UDim2.new(0, 20, 0.5, -84)
+    panel.Size = UDim2.fromOffset(208, 250)
+    panel.Position = UDim2.new(0, 20, 0.5, -138)
     panel.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
     panel.BorderSizePixel = 0
     panel.Visible = true
@@ -331,10 +437,10 @@ local function createAutoReelUI()
 
     local autoCastBtn = Instance.new("TextButton")
     autoCastBtn.Size = UDim2.new(1, -20, 0, 28)
-    autoCastBtn.Position = UDim2.fromOffset(10, 102)
+    autoCastBtn.Position = UDim2.fromOffset(10, 96)
     autoCastBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
     autoCastBtn.BorderSizePixel = 0
-    autoCastBtn.Text = "Auto Cast: OFF"
+    autoCastBtn.Text = "Auto Cast (Safe): OFF"
     autoCastBtn.Font = Enum.Font.GothamMedium
     autoCastBtn.TextSize = 11.5
     autoCastBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
@@ -347,23 +453,69 @@ local function createAutoReelUI()
     castBtnStroke.Thickness = 1
     castBtnStroke.Transparency = 0.25
 
-    local castModeBtn = Instance.new("TextButton")
-    castModeBtn.Size = UDim2.new(1, -20, 0, 26)
-    castModeBtn.Position = UDim2.fromOffset(10, 135)
-    castModeBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
-    castModeBtn.BorderSizePixel = 0
-    castModeBtn.Text = "Cast Mode: Instant"
-    castModeBtn.Font = Enum.Font.GothamMedium
-    castModeBtn.TextSize = 11
-    castModeBtn.TextColor3 = Color3.fromRGB(195, 200, 212)
-    castModeBtn.AutoButtonColor = false
-    castModeBtn.Parent = panel
-    Instance.new("UICorner", castModeBtn).CornerRadius = UDim.new(0, 5)
+    local antiLagBtn = Instance.new("TextButton")
+    antiLagBtn.Size = UDim2.new(1, -20, 0, 28)
+    antiLagBtn.Position = UDim2.fromOffset(10, 131)
+    antiLagBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+    antiLagBtn.BorderSizePixel = 0
+    antiLagBtn.Text = "Anti Lag: OFF"
+    antiLagBtn.Font = Enum.Font.GothamMedium
+    antiLagBtn.TextSize = 11.5
+    antiLagBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+    antiLagBtn.AutoButtonColor = false
+    antiLagBtn.Parent = panel
+    Instance.new("UICorner", antiLagBtn).CornerRadius = UDim.new(0, 5)
 
-    local castModeStroke = Instance.new("UIStroke", castModeBtn)
-    castModeStroke.Color = Color3.fromRGB(52, 55, 66)
-    castModeStroke.Thickness = 1
-    castModeStroke.Transparency = 0.25
+    local antiLagStroke = Instance.new("UIStroke", antiLagBtn)
+    antiLagStroke.Color = Color3.fromRGB(52, 55, 66)
+    antiLagStroke.Thickness = 1
+    antiLagStroke.Transparency = 0.25
+
+    local cleanRamBtn = Instance.new("TextButton")
+    cleanRamBtn.Size = UDim2.new(1, -20, 0, 28)
+    cleanRamBtn.Position = UDim2.fromOffset(10, 166)
+    cleanRamBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+    cleanRamBtn.BorderSizePixel = 0
+    cleanRamBtn.Text = "Auto Clean RAM (5m): ON"
+    cleanRamBtn.Font = Enum.Font.GothamMedium
+    cleanRamBtn.TextSize = 11
+    cleanRamBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+    cleanRamBtn.AutoButtonColor = false
+    cleanRamBtn.Parent = panel
+    Instance.new("UICorner", cleanRamBtn).CornerRadius = UDim.new(0, 5)
+
+    local cleanRamStroke = Instance.new("UIStroke", cleanRamBtn)
+    cleanRamStroke.Color = Color3.fromRGB(52, 55, 66)
+    cleanRamStroke.Thickness = 1
+    cleanRamStroke.Transparency = 0.25
+
+    local fixUiBtn = Instance.new("TextButton")
+    fixUiBtn.Size = UDim2.new(1, -20, 0, 28)
+    fixUiBtn.Position = UDim2.fromOffset(10, 204)
+    fixUiBtn.BackgroundColor3 = Color3.fromRGB(32, 35, 44)
+    fixUiBtn.BorderSizePixel = 0
+    fixUiBtn.Text = "Fix UI"
+    fixUiBtn.Font = Enum.Font.GothamBold
+    fixUiBtn.TextSize = 11
+    fixUiBtn.TextColor3 = Color3.fromRGB(232, 236, 246)
+    fixUiBtn.AutoButtonColor = false
+    fixUiBtn.Parent = panel
+    Instance.new("UICorner", fixUiBtn).CornerRadius = UDim.new(0, 5)
+
+    local fixUiStroke = Instance.new("UIStroke", fixUiBtn)
+    fixUiStroke.Color = Color3.fromRGB(82, 92, 118)
+    fixUiStroke.Thickness = 1
+    fixUiStroke.Transparency = 0.25
+
+    local function resetLayout()
+        gui.Enabled = true
+        gui.DisplayOrder = 120
+        iconBtn.Visible = true
+        iconBtn.Position = UDim2.fromOffset(20, 120)
+        panel.Visible = true
+        panel.Position = UDim2.fromOffset(20, 174)
+    end
+    Runtime.ResetLayout = resetLayout
 
     local function refreshUI()
         if State.AutoReelFish then
@@ -390,38 +542,48 @@ local function createAutoReelUI()
         end
 
         if State.AutoCast then
-            autoCastBtn.Text = "Auto Cast: ON"
-            autoCastBtn.BackgroundColor3 = Color3.fromRGB(42, 82, 108)
-            autoCastBtn.TextColor3 = Color3.fromRGB(240, 248, 255)
-            castBtnStroke.Color = Color3.fromRGB(92, 154, 198)
+            autoCastBtn.Text = "Auto Cast (Safe): ON"
+            autoCastBtn.BackgroundColor3 = Color3.fromRGB(38, 66, 58)
+            autoCastBtn.TextColor3 = Color3.fromRGB(234, 250, 244)
+            castBtnStroke.Color = Color3.fromRGB(96, 158, 138)
         else
-            autoCastBtn.Text = "Auto Cast: OFF"
+            autoCastBtn.Text = "Auto Cast (Safe): OFF"
             autoCastBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
             autoCastBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
             castBtnStroke.Color = Color3.fromRGB(52, 55, 66)
         end
 
-        castModeBtn.Text = "Cast Mode: " .. tostring(State.CastMode)
-        if State.CastMode == "Charge" then
-            castModeBtn.BackgroundColor3 = Color3.fromRGB(84, 62, 34)
-            castModeBtn.TextColor3 = Color3.fromRGB(255, 245, 228)
-            castModeStroke.Color = Color3.fromRGB(186, 140, 74)
-        elseif State.CastMode == "Safe" then
-            castModeBtn.BackgroundColor3 = Color3.fromRGB(38, 66, 58)
-            castModeBtn.TextColor3 = Color3.fromRGB(234, 250, 244)
-            castModeStroke.Color = Color3.fromRGB(96, 158, 138)
+        if State.AntiLag then
+            antiLagBtn.Text = "Anti Lag: ON"
+            antiLagBtn.BackgroundColor3 = Color3.fromRGB(72, 66, 34)
+            antiLagBtn.TextColor3 = Color3.fromRGB(252, 248, 232)
+            antiLagStroke.Color = Color3.fromRGB(178, 158, 76)
         else
-            castModeBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
-            castModeBtn.TextColor3 = Color3.fromRGB(195, 200, 212)
-            castModeStroke.Color = Color3.fromRGB(52, 55, 66)
+            antiLagBtn.Text = "Anti Lag: OFF"
+            antiLagBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+            antiLagBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+            antiLagStroke.Color = Color3.fromRGB(52, 55, 66)
         end
 
-        if State.AutoReelFish or State.AutoCast then
+        if State.AutoCleanRam then
+            cleanRamBtn.Text = "Auto Clean RAM (5m): ON"
+            cleanRamBtn.BackgroundColor3 = Color3.fromRGB(38, 68, 78)
+            cleanRamBtn.TextColor3 = Color3.fromRGB(234, 248, 252)
+            cleanRamStroke.Color = Color3.fromRGB(84, 152, 174)
+        else
+            cleanRamBtn.Text = "Auto Clean RAM (5m): OFF"
+            cleanRamBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+            cleanRamBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+            cleanRamStroke.Color = Color3.fromRGB(52, 55, 66)
+        end
+
+        if State.AutoReelFish or State.AutoCast or State.AntiLag or State.AutoCleanRam then
             iconStroke.Color = Color3.fromRGB(86, 156, 122)
         else
             iconStroke.Color = Color3.fromRGB(82, 87, 104)
         end
     end
+    Runtime.RefreshUI = refreshUI
 
     toggleBtn.Activated:Connect(function()
         State.CatchSpeed = "Adaptive"
@@ -444,8 +606,31 @@ local function createAutoReelUI()
         refreshUI()
     end)
 
-    castModeBtn.Activated:Connect(function()
-        State.CastMode = GetNextItem(CastModes, State.CastMode, "Instant")
+    antiLagBtn.Activated:Connect(function()
+        State.AntiLag = not State.AntiLag
+        if State.AntiLag then
+            ApplyAntiLag()
+        else
+            RestoreAntiLag()
+        end
+        refreshUI()
+    end)
+
+    cleanRamBtn.Activated:Connect(function()
+        State.AutoCleanRam = not State.AutoCleanRam
+        if State.AutoCleanRam then
+            PerformRamClean()
+        end
+        refreshUI()
+    end)
+
+    fixUiBtn.Activated:Connect(function()
+        for _, child in ipairs(playerGui:GetChildren()) do
+            if child.Name == "AxonicAutoReelUI" and child ~= gui then
+                child:Destroy()
+            end
+        end
+        resetLayout()
         refreshUI()
     end)
 
@@ -546,9 +731,12 @@ local function createAutoReelUI()
     Environment.AxonicReelGuiCleanup = function()
         State.AutoReelFish = false
         State.AutoCast = false
+        State.AntiLag = false
+        State.AutoCleanRam = false
         Runtime.LastInstantFinish = nil
         Runtime.InstantFinishBusy = false
         RestoreMinigameSpeed()
+        RestoreAntiLag()
         pcall(function() RunService:UnbindFromRenderStep(ReelBindName) end)
         for _, c in ipairs(connections) do c:Disconnect() end
         table.clear(connections)
