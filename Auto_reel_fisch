@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
 local Environment = (type(getgenv) == "function" and getgenv()) or _G
@@ -28,15 +29,24 @@ local ReelMethods = {
     "Instant",
 }
 
+local CastModes = {
+    "Instant",
+    "Charge",
+    "Safe",
+}
+
 local State = {
     AutoReelFish = false,
     ReelMethod = "Normal",
+    AutoCast = false,
+    CastMode = "Instant",
     CatchSpeed = "Adaptive",
 }
 
 local Runtime = {
     LastInstantFinish = nil,
     InstantFinishBusy = false,
+    CastBusy = false,
 }
 
 local OriginalMinigameSpeedMulti = LocalPlayer:GetAttribute("MinigameSpeedMulti")
@@ -48,14 +58,112 @@ end
 
 local ReelBindName = "AxonicAutoReelOnly_" .. tostring(math.random(100000, 999999))
 
-local function GetNextReelMethod(current)
-    for i, method in ipairs(ReelMethods) do
-        if method == current then
-            return ReelMethods[(i % #ReelMethods) + 1]
+local function GetNextItem(list, current, fallback)
+    for i, v in ipairs(list) do
+        if v == current then
+            return list[(i % #list) + 1]
         end
     end
-    return ReelMethods[1] or "Normal"
+    return list[1] or fallback
 end
+
+local function GetEquippedRod()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") then
+            local n = string.lower(item.Name)
+            if string.find(n, "rod", 1, true) or item:FindFirstChild("events") or item:FindFirstChild("client") then
+                return item
+            end
+        end
+    end
+    return nil
+end
+
+local function FindCastRemote(rod)
+    if rod then
+        local events = rod:FindFirstChild("events")
+        if events then
+            local cast = events:FindFirstChild("cast") or events:FindFirstChild("Cast")
+            if cast and (cast:IsA("RemoteEvent") or cast:IsA("RemoteFunction")) then
+                return cast
+            end
+        end
+        for _, d in ipairs(rod:GetDescendants()) do
+            if (d:IsA("RemoteEvent") or d:IsA("RemoteFunction")) and string.find(string.lower(d.Name), "cast", 1, true) then
+                return d
+            end
+        end
+    end
+    for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+        if d:IsA("RemoteEvent") and string.find(string.lower(d.Name), "cast", 1, true) then
+            return d
+        end
+    end
+    return nil
+end
+
+local function TriggerCastAction(mode)
+    local rod = GetEquippedRod()
+    if not rod then return end
+
+    local remote = FindCastRemote(rod)
+    if mode == "Instant" then
+        if remote and remote:IsA("RemoteEvent") then
+            pcall(function()
+                remote:FireServer(100, 1)
+            end)
+            return
+        end
+        pcall(function() rod:Activate() end)
+    elseif mode == "Charge" then
+        pcall(function() rod:Activate() end)
+        task.wait(0.35)
+        if remote and remote:IsA("RemoteEvent") then
+            pcall(function()
+                remote:FireServer(85, 1)
+            end)
+        end
+        pcall(function() rod:Deactivate() end)
+    else
+        pcall(function()
+            local cam = workspace.CurrentCamera
+            local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+            local x, y = vp.X * 0.5, vp.Y * 0.5
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            task.wait(0.25)
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end)
+    end
+end
+
+local function IsReelingActive()
+    local reel = ReelController.ActiveReel
+    return reel ~= nil and reel.active ~= false
+end
+
+task.spawn(function()
+    while IsCurrentRun() do
+        if State.AutoCast and not Runtime.CastBusy and not IsReelingActive() then
+            local rod = GetEquippedRod()
+            if rod then
+                Runtime.CastBusy = true
+                local mode = State.CastMode
+                pcall(function()
+                    TriggerCastAction(mode)
+                end)
+                local waitTime = (mode == "Safe") and 1.35 or (mode == "Charge" and 1.0 or 0.85)
+                task.wait(waitTime)
+                Runtime.CastBusy = false
+            else
+                task.wait(0.6)
+            end
+        else
+            task.wait(0.25)
+        end
+    end
+end)
 
 local function HandleReelAssist()
     if not IsCurrentRun() or not State.AutoReelFish then
@@ -118,7 +226,7 @@ local function createAutoReelUI()
     local iconBtn = Instance.new("ImageButton")
     iconBtn.Name = "ToggleIcon"
     iconBtn.Size = UDim2.fromOffset(42, 42)
-    iconBtn.Position = UDim2.new(0, 20, 0.5, -96)
+    iconBtn.Position = UDim2.new(0, 20, 0.5, -138)
     iconBtn.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
     iconBtn.BorderSizePixel = 0
     iconBtn.Image = "rbxassetid://104348302079738"
@@ -134,8 +242,8 @@ local function createAutoReelUI()
 
     local panel = Instance.new("Frame")
     panel.Name = "Panel"
-    panel.Size = UDim2.fromOffset(204, 106)
-    panel.Position = UDim2.new(0, 20, 0.5, -42)
+    panel.Size = UDim2.fromOffset(208, 178)
+    panel.Position = UDim2.new(0, 20, 0.5, -84)
     panel.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
     panel.BorderSizePixel = 0
     panel.Visible = true
@@ -186,8 +294,8 @@ local function createAutoReelUI()
     Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
 
     local toggleBtn = Instance.new("TextButton")
-    toggleBtn.Size = UDim2.new(1, -20, 0, 30)
-    toggleBtn.Position = UDim2.fromOffset(10, 32)
+    toggleBtn.Size = UDim2.new(1, -20, 0, 28)
+    toggleBtn.Position = UDim2.fromOffset(10, 30)
     toggleBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
     toggleBtn.BorderSizePixel = 0
     toggleBtn.Text = "Auto Reel Fish: OFF"
@@ -204,8 +312,8 @@ local function createAutoReelUI()
     btnStroke.Transparency = 0.25
 
     local methodBtn = Instance.new("TextButton")
-    methodBtn.Size = UDim2.new(1, -20, 0, 28)
-    methodBtn.Position = UDim2.fromOffset(10, 68)
+    methodBtn.Size = UDim2.new(1, -20, 0, 26)
+    methodBtn.Position = UDim2.fromOffset(10, 63)
     methodBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
     methodBtn.BorderSizePixel = 0
     methodBtn.Text = "Method: Normal"
@@ -221,19 +329,53 @@ local function createAutoReelUI()
     methodStroke.Thickness = 1
     methodStroke.Transparency = 0.25
 
+    local autoCastBtn = Instance.new("TextButton")
+    autoCastBtn.Size = UDim2.new(1, -20, 0, 28)
+    autoCastBtn.Position = UDim2.fromOffset(10, 102)
+    autoCastBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+    autoCastBtn.BorderSizePixel = 0
+    autoCastBtn.Text = "Auto Cast: OFF"
+    autoCastBtn.Font = Enum.Font.GothamMedium
+    autoCastBtn.TextSize = 11.5
+    autoCastBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+    autoCastBtn.AutoButtonColor = false
+    autoCastBtn.Parent = panel
+    Instance.new("UICorner", autoCastBtn).CornerRadius = UDim.new(0, 5)
+
+    local castBtnStroke = Instance.new("UIStroke", autoCastBtn)
+    castBtnStroke.Color = Color3.fromRGB(52, 55, 66)
+    castBtnStroke.Thickness = 1
+    castBtnStroke.Transparency = 0.25
+
+    local castModeBtn = Instance.new("TextButton")
+    castModeBtn.Size = UDim2.new(1, -20, 0, 26)
+    castModeBtn.Position = UDim2.fromOffset(10, 135)
+    castModeBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+    castModeBtn.BorderSizePixel = 0
+    castModeBtn.Text = "Cast Mode: Instant"
+    castModeBtn.Font = Enum.Font.GothamMedium
+    castModeBtn.TextSize = 11
+    castModeBtn.TextColor3 = Color3.fromRGB(195, 200, 212)
+    castModeBtn.AutoButtonColor = false
+    castModeBtn.Parent = panel
+    Instance.new("UICorner", castModeBtn).CornerRadius = UDim.new(0, 5)
+
+    local castModeStroke = Instance.new("UIStroke", castModeBtn)
+    castModeStroke.Color = Color3.fromRGB(52, 55, 66)
+    castModeStroke.Thickness = 1
+    castModeStroke.Transparency = 0.25
+
     local function refreshUI()
         if State.AutoReelFish then
             toggleBtn.Text = "Auto Reel Fish: ON"
             toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 94, 72)
             toggleBtn.TextColor3 = Color3.fromRGB(242, 250, 245)
             btnStroke.Color = Color3.fromRGB(86, 156, 122)
-            iconStroke.Color = Color3.fromRGB(86, 156, 122)
         else
             toggleBtn.Text = "Auto Reel Fish: OFF"
             toggleBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
             toggleBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
             btnStroke.Color = Color3.fromRGB(52, 55, 66)
-            iconStroke.Color = Color3.fromRGB(82, 87, 104)
         end
 
         methodBtn.Text = "Method: " .. tostring(State.ReelMethod)
@@ -245,6 +387,39 @@ local function createAutoReelUI()
             methodBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
             methodBtn.TextColor3 = Color3.fromRGB(195, 200, 212)
             methodStroke.Color = Color3.fromRGB(52, 55, 66)
+        end
+
+        if State.AutoCast then
+            autoCastBtn.Text = "Auto Cast: ON"
+            autoCastBtn.BackgroundColor3 = Color3.fromRGB(42, 82, 108)
+            autoCastBtn.TextColor3 = Color3.fromRGB(240, 248, 255)
+            castBtnStroke.Color = Color3.fromRGB(92, 154, 198)
+        else
+            autoCastBtn.Text = "Auto Cast: OFF"
+            autoCastBtn.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+            autoCastBtn.TextColor3 = Color3.fromRGB(210, 214, 224)
+            castBtnStroke.Color = Color3.fromRGB(52, 55, 66)
+        end
+
+        castModeBtn.Text = "Cast Mode: " .. tostring(State.CastMode)
+        if State.CastMode == "Charge" then
+            castModeBtn.BackgroundColor3 = Color3.fromRGB(84, 62, 34)
+            castModeBtn.TextColor3 = Color3.fromRGB(255, 245, 228)
+            castModeStroke.Color = Color3.fromRGB(186, 140, 74)
+        elseif State.CastMode == "Safe" then
+            castModeBtn.BackgroundColor3 = Color3.fromRGB(38, 66, 58)
+            castModeBtn.TextColor3 = Color3.fromRGB(234, 250, 244)
+            castModeStroke.Color = Color3.fromRGB(96, 158, 138)
+        else
+            castModeBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+            castModeBtn.TextColor3 = Color3.fromRGB(195, 200, 212)
+            castModeStroke.Color = Color3.fromRGB(52, 55, 66)
+        end
+
+        if State.AutoReelFish or State.AutoCast then
+            iconStroke.Color = Color3.fromRGB(86, 156, 122)
+        else
+            iconStroke.Color = Color3.fromRGB(82, 87, 104)
         end
     end
 
@@ -259,8 +434,18 @@ local function createAutoReelUI()
     end)
 
     methodBtn.Activated:Connect(function()
-        State.ReelMethod = GetNextReelMethod(State.ReelMethod)
+        State.ReelMethod = GetNextItem(ReelMethods, State.ReelMethod, "Normal")
         Runtime.LastInstantFinish = nil
+        refreshUI()
+    end)
+
+    autoCastBtn.Activated:Connect(function()
+        State.AutoCast = not State.AutoCast
+        refreshUI()
+    end)
+
+    castModeBtn.Activated:Connect(function()
+        State.CastMode = GetNextItem(CastModes, State.CastMode, "Instant")
         refreshUI()
     end)
 
@@ -360,6 +545,7 @@ local function createAutoReelUI()
 
     Environment.AxonicReelGuiCleanup = function()
         State.AutoReelFish = false
+        State.AutoCast = false
         Runtime.LastInstantFinish = nil
         Runtime.InstantFinishBusy = false
         RestoreMinigameSpeed()
