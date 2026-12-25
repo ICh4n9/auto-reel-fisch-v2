@@ -18,12 +18,6 @@ local function IsCurrentRun()
     return Environment.AxonicReelGuiRun == ThisRun
 end
 
-local ReelController = require(
-    ReplicatedStorage:WaitForChild("client")
-        :WaitForChild("legacyControllers")
-        :WaitForChild("ReelController")
-)
-
 local ReelMethods = {
     "Normal",
     "Instant",
@@ -40,6 +34,7 @@ local State = {
 }
 
 local Runtime = {
+    ReelController = nil,
     LastInstantFinish = nil,
     InstantFinishBusy = false,
     CastBusy = false,
@@ -53,6 +48,31 @@ local Runtime = {
     RefreshUI = nil,
     ResetLayout = nil,
 }
+
+local function GetReelController()
+    if Runtime.ReelController then
+        return Runtime.ReelController
+    end
+    pcall(function()
+        local clientFolder = ReplicatedStorage:FindFirstChild("client")
+        local legacyFolder = clientFolder and clientFolder:FindFirstChild("legacyControllers")
+        local reelModule = legacyFolder and legacyFolder:FindFirstChild("ReelController")
+        if reelModule then
+            local ok, mod = pcall(require, reelModule)
+            if ok and type(mod) == "table" then
+                Runtime.ReelController = mod
+            end
+        end
+    end)
+    return Runtime.ReelController
+end
+
+task.spawn(function()
+    while IsCurrentRun() and not Runtime.ReelController do
+        GetReelController()
+        task.wait(1.5)
+    end
+end)
 
 local OriginalMinigameSpeedMulti = LocalPlayer:GetAttribute("MinigameSpeedMulti")
 local function RestoreMinigameSpeed()
@@ -246,7 +266,8 @@ local function TriggerSafeCast()
 end
 
 local function IsReelingActive()
-    local reel = ReelController.ActiveReel
+    local controller = GetReelController()
+    local reel = controller and controller.ActiveReel
     return reel ~= nil and reel.active ~= false
 end
 
@@ -273,7 +294,12 @@ local function HandleReelAssist()
         return
     end
 
-    local Reel = ReelController.ActiveReel
+    local controller = GetReelController()
+    if not controller then
+        return
+    end
+
+    local Reel = controller.ActiveReel
     if not Reel or Reel.active == false then
         Runtime.LastInstantFinish = nil
         return
@@ -297,10 +323,12 @@ local function HandleReelAssist()
             Runtime.InstantFinishBusy = true
             task.delay(0.15, function()
                 Runtime.InstantFinishBusy = false
+                local curController = GetReelController()
                 if IsCurrentRun()
                     and State.AutoReelFish
                     and State.ReelMethod == "Instant"
-                    and ReelController.ActiveReel == Reel
+                    and curController
+                    and curController.ActiveReel == Reel
                     and Reel.active ~= false
                 then
                     pcall(Reel.EndMinigame, Reel, true)
